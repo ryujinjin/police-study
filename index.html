@@ -1811,7 +1811,8 @@ html[data-theme="dark"] .unitchip .ures{background:rgba(120,160,255,.16)}
 
     var credit = el('p', 'tiny sec');
     credit.style.textAlign = 'center';
-    credit.textContent = '데이터 ' + (META.generated_at || '') + ' · 기록은 이 기기 브라우저에만 저장됩니다';
+    credit.textContent = '데이터 ' + (META.generated_at || '') +
+      (syncReady() ? ' · 기록은 이 기기와 클라우드에 함께 저장됩니다' : ' · 기록은 이 기기 브라우저에만 저장됩니다');
     root.appendChild(credit);
   }
 
@@ -2954,6 +2955,7 @@ html[data-theme="dark"] .unitchip .ures{background:rgba(120,160,255,.16)}
 
     $('#sheetOverlay').hidden = false;
     document.body.style.overflow = 'hidden';
+    syncPaint();
   }
 
   function closeSheet() {
