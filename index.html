@@ -850,6 +850,26 @@ html[data-theme="dark"] .rankbtn{background:rgba(255,255,255,.08);color:#c8d6ff}
 html[data-theme="dark"] .resumecard{border-color:#33405c}
 html[data-theme="dark"] .unitchip .ures{background:rgba(120,160,255,.16)}
 
+  /* ---------- 기기 간 동기화 ---------- */
+  .notice .syncpill{
+    margin-left:auto;flex:0 0 auto;font-size:10px;font-weight:800;padding:3px 8px;border-radius:999px;
+    background:rgba(255,255,255,.6);color:var(--accent);white-space:nowrap;letter-spacing:-.02em;
+  }
+  html[data-theme="dark"] .notice .syncpill{background:rgba(255,255,255,.07)}
+  .notice .syncpill[data-s="ok"]{color:var(--good);background:var(--goodbg)}
+  .notice .syncpill[data-s="saving"]{color:var(--warn);background:var(--warnbg)}
+  .notice .syncpill[data-s="offline"],.notice .syncpill[data-s="error"]{color:var(--bad);background:var(--badbg)}
+  .synccode{display:flex;align-items:center;gap:9px;margin:11px 0 2px;flex-wrap:wrap}
+  .synccode .k{font-size:11.5px;font-weight:800;color:var(--muted)}
+  .synccode b{font-size:19px;font-weight:800;letter-spacing:.1em;color:var(--accent);font-variant-numeric:tabular-nums;word-break:break-all}
+  .syncbox{display:flex;gap:7px;margin-top:11px}
+  .syncbox input{
+    flex:1;min-width:0;border:1.5px solid var(--line);border-radius:11px;padding:10px 12px;
+    font-family:inherit;font-size:15px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;
+    background:var(--bg2);color:var(--ink);
+  }
+  .syncbox input:focus{outline:2px solid var(--accent2);outline-offset:1px;border-color:transparent}
+  .syncrow{font-size:11.5px;line-height:1.55;color:var(--muted);margin-top:10px}
 </style>
 </head>
 <body>
@@ -868,6 +888,7 @@ html[data-theme="dark"] .unitchip .ures{background:rgba(120,160,255,.16)}
     <div class="notice">
       <span class="dot" aria-hidden="true"></span>
       <span>OX 4,003지문 · 경찰 뉴스 12건 · 판례·조문 원문 해설</span>
+      <span class="syncpill" id="syncPill" hidden></span>
     </div>
   </header>
 
@@ -1137,6 +1158,9 @@ html[data-theme="dark"] .unitchip .ures{background:rgba(120,160,255,.16)}
       rankSeen: 0,
       day: null,      // { d, ox:{}, news:{}, bonus, earn }
       oxprog: {},     // OX 이어풀기: 'unit|단원명' / 'random|과목' → { ids, idx, resp, ... }
+      del: { oxwrong: {}, oxprog: {} },  // 동기화: 지운 기록이 다른 기기에서 되살아나지 않게 하는 표식
+      at: 0,          // 마지막으로 저장한 시각
+      zeroedAt: 0,    // 이 기기에서 기록을 초기화한 시각
       settings: { subject: 'all', order: 'seq', oxMode: 'unit' }
     };
   }
@@ -1166,6 +1190,12 @@ html[data-theme="dark"] .unitchip .ures{background:rgba(120,160,255,.16)}
         };
       }
       if (p.oxprog && typeof p.oxprog === 'object' && !Array.isArray(p.oxprog)) s.oxprog = p.oxprog;
+      if (p.del && typeof p.del === 'object') {
+        if (p.del.oxwrong && typeof p.del.oxwrong === 'object') s.del.oxwrong = p.del.oxwrong;
+        if (p.del.oxprog && typeof p.del.oxprog === 'object') s.del.oxprog = p.del.oxprog;
+      }
+      if (typeof p.at === 'number' && isFinite(p.at)) s.at = p.at;
+      if (typeof p.zeroedAt === 'number' && isFinite(p.zeroedAt)) s.zeroedAt = p.zeroedAt;
       if (p.settings && typeof p.settings === 'object') {
         if (typeof p.settings.subject === 'string') s.settings.subject = p.settings.subject;
         if (p.settings.order === 'shuffle' || p.settings.order === 'seq') s.settings.order = p.settings.order;
@@ -1190,7 +1220,16 @@ html[data-theme="dark"] .unitchip .ures{background:rgba(120,160,255,.16)}
   }
 
   function saveState() {
+    state.at = Date.now();
     try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { }
+    syncKick();
+  }
+
+  /* 동기화: 삭제 표식 (다른 기기에 남은 기록이 되살아나지 않게) */
+  function markDel(kind, key) {
+    if (!state.del || typeof state.del !== 'object') state.del = { oxwrong: {}, oxprog: {} };
+    if (!state.del[kind] || typeof state.del[kind] !== 'object') state.del[kind] = {};
+    state.del[kind][key] = Date.now();
   }
 
   var state = loadState();
@@ -1879,7 +1918,7 @@ html[data-theme="dark"] .unitchip .ures{background:rgba(120,160,255,.16)}
     var lastAnswered = !!q.resp[q.ids[q.ids.length - 1]];
     var finished = !!q.done || (q.idx >= q.ids.length - 1 && lastAnswered);
     if (finished || (answered === 0 && q.idx === 0)) {
-      if (state.oxprog[key]) { delete state.oxprog[key]; saveState(); }
+      if (state.oxprog[key]) { delete state.oxprog[key]; markDel('oxprog', key); saveState(); }
       return;
     }
     state.oxprog[key] = {
@@ -1894,7 +1933,7 @@ html[data-theme="dark"] .unitchip .ures{background:rgba(120,160,255,.16)}
   function dropProgress(subject, mode, unit) {
     if (!state.oxprog) return;
     var key = progKey(subject, mode, unit);
-    if (state.oxprog[key]) { delete state.oxprog[key]; saveState(); }
+    if (state.oxprog[key]) { delete state.oxprog[key]; markDel('oxprog', key); saveState(); }
   }
 
   function resumeOx(subject, mode, unit) {
@@ -2251,6 +2290,7 @@ html[data-theme="dark"] .unitchip .ures{background:rgba(120,160,255,.16)}
     if (!OX_BY_ID[id]) return;
     if (state.oxwrong[id]) {
       delete state.oxwrong[id];
+      markDel('oxwrong', id);
       toast('오답 수사파일에서 뺏어요');
     } else {
       var w = state.oxwrong[id] || { n: 0 };
@@ -2849,11 +2889,14 @@ html[data-theme="dark"] .unitchip .ures{background:rgba(120,160,255,.16)}
     sum.appendChild(el('h3', null, '수사 기록'));
     sum.appendChild(kv('OX 검문', '검문 ' + oxSeen('all') + '지문 · 정답률 ' + oxRate('all').rate + '% · 수사파일 ' + oxWrongIn('all').length + '건 / 전체 ' + OX.length + '지문'));
     sum.appendChild(kv('경찰 뉴스', '읽은 기사 ' + newsSeen() + ' / ' + NEWS.length + '건 · ' + (NEWS_UPDATED ? '업데이트 ' + NEWS_UPDATED : '정기 갱신')));
-    sum.appendChild(kv('저장 위치', '이 브라우저(localStorage)에만 저장 · 서버 전송 없음'));
+    sum.appendChild(kv('저장 위치', syncReady()
+      ? '이 기기(localStorage) + 동기화 코드로 클라우드에 함께 저장'
+      : '이 브라우저(localStorage)에만 저장 · 서버 전송 없음'));
     var reset = btn('btn btn-line', '수사 기록 초기화', function () { openResetModal(); });
     reset.style.marginTop = '13px';
     sum.appendChild(reset);
     body.appendChild(sum);
+    body.appendChild(syncCard());
 
     var info = el('section', 'card sec');
     info.appendChild(el('h3', null, '시험 정보'));
@@ -2919,7 +2962,8 @@ html[data-theme="dark"] .unitchip .ures{background:rgba(120,160,255,.16)}
   }
 
   function openResetModal() {
-    $('#modalBody').textContent = '검문 기록, 오답 수사파일, 포인트와 계급이 모두 지워집니다. 되돌릴 수 없어요.';
+    $('#modalBody').textContent = '검문 기록, 오답 수사파일, 포인트와 계급이 모두 지워집니다. 되돌릴 수 없어요.' +
+      (syncReady() ? '\n\n동기화 중이라 다른 기기의 기록까지 함께 지워집니다.' : '');
     $('#modalOverlay').hidden = false;
   }
   function closeResetModal() { $('#modalOverlay').hidden = true; }
@@ -2932,11 +2976,586 @@ html[data-theme="dark"] .unitchip .ures{background:rgba(120,160,255,.16)}
     ui.ox = null;
     ui.buddy = null;
     ui.newsCat = '전체';
+    if (syncReady()) {
+      state.zeroedAt = Date.now();
+      state.at = state.zeroedAt;
+      syncSave(0).then(function () { syncStatus('ok'); }, function () {});
+    }
     saveState();
     closeResetModal();
     closeSheet();
     renderAll();
     toast('수사 기록을 초기화했어요');
+  }
+
+  /* =========================================================
+     9.5 기기 간 자동 동기화 (핸드폰 ↔ 아이패드)
+     ========================================================= */
+  /* 동기화 서버(Cloudflare Worker) 주소. 비어 있으면 동기화 기능이 숨는다. */
+  var SYNC_EP = '%%SYNC_EP%%';
+  var SYNC_STORE = 'policeStudy.sync';
+  var SYNC_WAIT = 1500;          // 마지막 저장 후 이만큼 조용하면 클라우드로 올린다
+  var SYNC_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  var syncCfg = { code: '', device: '', lastAt: 0 };
+  var syncNet = { timer: 0, busy: false, again: false, status: 'off', note: '', lastOk: 0 };
+  var syncHalt = true;           // 부팅 중에는 자동 저장 예약을 막는다
+  var syncApplying = false;      // 병합 결과를 쓰는 중에는 다시 저장 예약을 걸지 않는다
+  var syncPendingCode = '';      // 링크(?sync=CODE)로 받은 코드
+
+  /* ---- 설정 저장 ---- */
+  function syncLoad() {
+    try {
+      var raw = localStorage.getItem(SYNC_STORE);
+      var p = raw ? (JSON.parse(raw) || {}) : {};
+      if (typeof p.code === 'string') syncCfg.code = syncNorm(p.code);
+      if (typeof p.device === 'string' && p.device) syncCfg.device = p.device;
+      if (typeof p.lastAt === 'number' && isFinite(p.lastAt)) syncCfg.lastAt = p.lastAt;
+    } catch (e) {}
+    if (!syncCfg.device) { syncCfg.device = syncRand(10); syncPersist(); }
+  }
+
+  function syncPersist() {
+    try {
+      localStorage.setItem(SYNC_STORE, JSON.stringify({
+        code: syncCfg.code, device: syncCfg.device, lastAt: syncCfg.lastAt
+      }));
+    } catch (e) {}
+  }
+
+  function syncReady() { return !!(SYNC_EP && syncCfg.code); }
+
+  function syncRand(n) {
+    var out = '', a, i;
+    try {
+      a = new Uint8Array(n);
+      window.crypto.getRandomValues(a);
+    } catch (e) {
+      a = [];
+      for (i = 0; i < n; i++) a.push(Math.floor(Math.random() * 256));
+    }
+    for (i = 0; i < n; i++) out += SYNC_ALPHABET.charAt(a[i] % SYNC_ALPHABET.length);
+    return out;
+  }
+
+  function syncNorm(s) { return String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
+  function syncValid(s) { return /^[A-Z0-9]{8,16}$/.test(syncNorm(s)); }
+
+  function syncPretty(code) {
+    var c = syncNorm(code), out = [], i;
+    for (i = 0; i < c.length; i += 4) out.push(c.slice(i, i + 4));
+    return out.join('-');
+  }
+
+  /* ---- 병합 : 어느 쪽 기록도 지우지 않는다 (초기화만 예외) ---- */
+  function sNum(v) { return (typeof v === 'number' && isFinite(v)) ? v : 0; }
+  function sTs(e) { return (e && typeof e.ts === 'number' && isFinite(e.ts)) ? e.ts : 0; }
+  function sMax(a, b) { a = sNum(a); b = sNum(b); return a > b ? a : b; }
+
+  function sKeys() {
+    var seen = {}, out = [], i;
+    for (i = 0; i < arguments.length; i++) {
+      var o = arguments[i];
+      if (!o || typeof o !== 'object') continue;
+      Object.keys(o).forEach(function (k) { if (!seen[k]) { seen[k] = 1; out.push(k); } });
+    }
+    return out;
+  }
+
+  function mergeCounters(a, b) {
+    var out = {};
+    sKeys(a, b).forEach(function (id) {
+      var x = (a && a[id]) || {}, y = (b && b[id]) || {};
+      out[id] = { ok: sMax(x.ok, y.ok), bad: sMax(x.bad, y.bad) };
+    });
+    return out;
+  }
+
+  /* { id: { n, ts } } + 삭제 표식 — 더 최근에 지운 기록은 되살리지 않는다 */
+  function mergeDated(a, b, delA, delB) {
+    var map = {}, del = {};
+    sKeys(a, b, delA, delB).forEach(function (id) {
+      var ea = a && a[id], eb = b && b[id];
+      var tomb = sMax(delA && delA[id], delB && delB[id]);
+      var pick = null;
+      if (ea && eb) pick = sTs(eb) > sTs(ea) ? eb : ea;
+      else pick = ea || eb || null;
+      if (!pick) { if (tomb) del[id] = tomb; return; }
+      var ts = sMax(sTs(ea), sTs(eb));
+      if (tomb >= ts) { del[id] = tomb; return; }
+      map[id] = { n: sMax(ea && ea.n, eb && eb.n), ts: ts };
+    });
+    return { map: map, del: del };
+  }
+
+  function mergeProgOne(x, y) {
+    if (!x) return y;
+    if (!y) return x;
+    var sameIds = (x.ids || []).join(',') === (y.ids || []).join(',');
+    if (!sameIds) return sTs(y) > sTs(x) ? y : x;
+    var resp = {}, scored = {};
+    [x, y].forEach(function (p) {
+      Object.keys(p.resp || {}).forEach(function (k) { if (!resp[k]) resp[k] = p.resp[k]; });
+      Object.keys(p.scored || {}).forEach(function (k) { if (!scored[k]) scored[k] = p.scored[k]; });
+    });
+    var later = sTs(y) > sTs(x) ? y : x;
+    return {
+      subject: later.subject || '', mode: later.mode || 'unit', unit: later.unit || '',
+      ids: (x.ids || []).slice(), idx: Math.max(sNum(x.idx), sNum(y.idx)),
+      resp: resp, scored: scored,
+      combo: sMax(x.combo, y.combo), best: sMax(x.best, y.best),
+      wrongStreak: sNum(later.wrongStreak), ts: sMax(sTs(x), sTs(y))
+    };
+  }
+
+  function mergeProg(a, b, delA, delB) {
+    var map = {}, del = {};
+    sKeys(a, b, delA, delB).forEach(function (key) {
+      var tomb = sMax(delA && delA[key], delB && delB[key]);
+      var pick = mergeProgOne(a && a[key], b && b[key]);
+      if (!pick) { if (tomb) del[key] = tomb; return; }
+      if (tomb >= sTs(pick)) { del[key] = tomb; return; }
+      map[key] = pick;
+    });
+    return { map: map, del: del };
+  }
+
+  function mergeDay(x, y) {
+    if (!x) return y || null;
+    if (!y) return x;
+    var dx = x.d || '', dy = y.d || '';
+    if (dx !== dy) return dx > dy ? x : y;
+    var ox = {}, news = {};
+    Object.keys(x.ox || {}).forEach(function (k) { ox[k] = x.ox[k]; });
+    Object.keys(y.ox || {}).forEach(function (k) { if (!ox[k] || y.ox[k] < ox[k]) ox[k] = y.ox[k]; });
+    Object.keys(x.news || {}).forEach(function (k) { news[k] = x.news[k]; });
+    Object.keys(y.news || {}).forEach(function (k) { if (!news[k] || y.news[k] < news[k]) news[k] = y.news[k]; });
+    return { d: dx, ox: ox, news: news, bonus: !!(x.bonus || y.bonus), earn: sMax(x.earn, y.earn) };
+  }
+
+  /* 두 기기 기록을 합친 새 상태. 설정(settings)만은 이 기기 것을 그대로 둔다.
+     한쪽에서 '초기화'를 누른 뒤라면(zeroedAt) 그 이전 기록은 되살리지 않는다. */
+  function mergeStates(a, b) {
+    a = a || {}; b = b || {};
+    var za = sNum(a.zeroedAt), zb = sNum(b.zeroedAt);
+    var win = null;
+    if (za && za > sNum(b.at) && za >= zb) win = a;
+    else if (zb && zb > sNum(a.at) && zb > za) win = b;
+    if (win) {
+      return {
+        v: 2,
+        wrong: win.wrong || {},
+        stats: win.stats || {},
+        oxwrong: win.oxwrong || {},
+        oxstats: win.oxstats || {},
+        pts: sNum(win.pts),
+        rankSeen: sNum(win.rankSeen),
+        day: win.day || freshDay(),
+        oxprog: win.oxprog || {},
+        settings: (a.settings && typeof a.settings === 'object') ? a.settings : freshState().settings,
+        del: win.del || { oxwrong: {}, oxprog: {} },
+        at: sMax(sNum(win.at), sMax(za, zb)),
+        zeroedAt: sMax(za, zb)
+      };
+    }
+    var da = (a.del && typeof a.del === 'object') ? a.del : {};
+    var db = (b.del && typeof b.del === 'object') ? b.del : {};
+    var ow = mergeDated(a.oxwrong, b.oxwrong, da.oxwrong, db.oxwrong);
+    var wr = mergeDated(a.wrong, b.wrong, null, null);
+    var pr = mergeProg(a.oxprog, b.oxprog, da.oxprog, db.oxprog);
+    return {
+      v: 2,
+      wrong: wr.map,
+      stats: mergeCounters(a.stats, b.stats),
+      oxwrong: ow.map,
+      oxstats: mergeCounters(a.oxstats, b.oxstats),
+      pts: sMax(a.pts, b.pts),
+      rankSeen: sMax(a.rankSeen, b.rankSeen),
+      day: mergeDay(a.day, b.day) || freshDay(),
+      oxprog: pr.map,
+      settings: (a.settings && typeof a.settings === 'object') ? a.settings : (b.settings || freshState().settings),
+      del: { oxwrong: ow.del, oxprog: pr.del },
+      at: sMax(a.at, b.at),
+      zeroedAt: sMax(za, zb)
+    };
+  }
+
+  /* 상태 지문 — 키 순서에 흔들리지 않는 비교용 문자열 */
+  function sCanon(v) {
+    if (v === null || v === undefined) return 'null';
+    if (typeof v !== 'object') return JSON.stringify(v);
+    if (Object.prototype.toString.call(v) === '[object Array]') {
+      return '[' + v.map(sCanon).join(',') + ']';
+    }
+    var k = Object.keys(v).sort();
+    return '{' + k.map(function (x) { return JSON.stringify(x) + ':' + sCanon(v[x]); }).join(',') + '}';
+  }
+
+  function sSign(s) {
+    s = s || {};
+    return sCanon({
+      w: s.wrong || {}, st: s.stats || {}, ow: s.oxwrong || {}, os: s.oxstats || {},
+      pts: sNum(s.pts), rs: sNum(s.rankSeen), day: s.day || null,
+      p: s.oxprog || {}, del: s.del || {}, z: sNum(s.zeroedAt)
+    });
+  }
+
+  function applyState(s) {
+    syncApplying = true;
+    state = s;
+    if (!state.settings || typeof state.settings !== 'object') state.settings = freshState().settings;
+    if (!state.del || typeof state.del !== 'object') state.del = { oxwrong: {}, oxprog: {} };
+    ensureDay();
+    prune(state);
+    try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
+    syncApplying = false;
+  }
+
+  /* ---- 서버 통신 ---- */
+  function syncFetch(method, body, code) {
+    var c = syncNorm(code || syncCfg.code);
+    var url = String(SYNC_EP).replace(/\/+$/, '') + '/v1/state/' + encodeURIComponent(c);
+    var opt = { method: method, cache: 'no-store', headers: { 'Accept': 'application/json' } };
+    if (body !== undefined && body !== null) {
+      opt.headers['Content-Type'] = 'application/json';
+      opt.body = JSON.stringify(body);
+    }
+    return fetch(url, opt).then(function (r) {
+      if (r.status === 404) return null;
+      if (!r.ok) { var err = new Error('HTTP ' + r.status); err.status = r.status; throw err; }
+      return r.json();
+    });
+  }
+
+  /* 지금 상태를 올린다. 그 사이 다른 기기가 먼저 저장했으면(409) 합친 뒤 다시 올린다. */
+  function syncSave(tries) {
+    tries = tries || 0;
+    return syncFetch('PUT', {
+      ifUpdatedAt: sNum(syncCfg.lastAt) ? syncCfg.lastAt : null,
+      updatedAt: Date.now(), device: syncCfg.device, state: state
+    }).then(function (res) {
+      if (res && typeof res.updatedAt === 'number') { syncCfg.lastAt = res.updatedAt; syncPersist(); }
+      return true;
+    }, function (e) {
+      var st = e && e.status;
+      if (tries < 2 && (st === 409 || /409/.test(String(e && e.message)))) {
+        return syncFetch('GET').then(function (remote) {
+          if (remote && remote.state) {
+            var merged = mergeStates(state, remote.state);
+            if (sSign(merged) !== sSign(state)) applyState(merged);
+          }
+          syncCfg.lastAt = remote && typeof remote.updatedAt === 'number' ? remote.updatedAt : 0;
+          syncPersist();
+          return syncSave(tries + 1);
+        });
+      }
+      throw e;
+    });
+  }
+
+  /* 클라우드에서 받아와 합치고, 이 기기에만 있던 기록은 올린다. */
+  function syncRun() {
+    if (!syncReady() || syncHalt) return Promise.resolve(null);
+    if (syncNet.busy) { syncNet.again = true; return Promise.resolve(null); }
+    syncNet.busy = true;
+    if (syncNet.timer) { clearTimeout(syncNet.timer); syncNet.timer = 0; }
+    syncStatus('saving');
+    var changed = false;
+    return syncFetch('GET').then(function (remote) {
+      if (remote && typeof remote.updatedAt === 'number') syncCfg.lastAt = remote.updatedAt;
+      syncPersist();
+      if (remote && remote.state) {
+        var merged = mergeStates(state, remote.state);
+        if (sSign(merged) !== sSign(state)) { applyState(merged); changed = true; }
+        if (sSign(remote.state) === sSign(state)) {
+          return { changed: changed, pushed: false };
+        }
+      }
+      return syncSave(0).then(function () { return { changed: changed, pushed: true }; });
+    }).then(function (r) {
+      syncNet.busy = false;
+      syncNet.lastOk = Date.now();
+      syncStatus('ok');
+      if (r && r.changed) {
+        ensureDay();
+        renderChips();
+        renderBadges();
+        if (ui.tab === 'home') renderHome();
+        if (ui.tab === 'wrong') renderWrong();
+      }
+      syncPaint();
+      if (syncNet.again) { syncNet.again = false; return syncRun(); }
+      return r;
+    }).catch(function (e) {
+      syncNet.busy = false;
+      syncStatus(navigator.onLine === false ? 'offline' : 'error', (e && e.message) || '');
+      return null;
+    });
+  }
+
+  /* 문제를 풀 때마다 부르는 예약 — 몰아서 한 번만 올린다 */
+  function syncKick() {
+    if (!SYNC_EP || !syncReady() || syncHalt || syncApplying) return;
+    syncStatus('saving');
+    if (syncNet.timer) clearTimeout(syncNet.timer);
+    syncNet.timer = setTimeout(function () { syncNet.timer = 0; syncRun(); }, SYNC_WAIT);
+  }
+
+  /* ---- 상태 표시 ---- */
+  var SYNC_LABEL = {
+    saving: '☁ 저장 중',
+    ok: '☁ 동기화됨',
+    offline: '☁ 오프라인 · 기기에 저장',
+    error: '☁ 연결 실패 · 기기에 저장'
+  };
+
+  function syncStatus(s, note) {
+    if (s) syncNet.status = s;
+    if (typeof note === 'string') syncNet.note = note;
+    syncPaint();
+  }
+
+  function syncWhen(ts) {
+    if (!ts) return '';
+    var d = Math.round((Date.now() - ts) / 1000);
+    if (d < 10) return '방금';
+    if (d < 60) return d + '초 전';
+    if (d < 3600) return Math.round(d / 60) + '분 전';
+    if (d < 86400) return Math.round(d / 3600) + '시간 전';
+    return Math.round(d / 86400) + '일 전';
+  }
+
+  function syncPaint() {
+    var pill = $('#syncPill');
+    if (pill) {
+      if (!syncReady()) { pill.hidden = true; }
+      else {
+        pill.hidden = false;
+        pill.setAttribute('data-s', syncNet.status || 'ok');
+        pill.textContent = SYNC_LABEL[syncNet.status] || '☁ 동기화';
+      }
+    }
+    var st = $('#syncStateText');
+    if (st) {
+      if (syncNet.status === 'offline') st.textContent = '지금 오프라인이에요. 이 기기에 저장해 두고, 연결되면 자동으로 올립니다.';
+      else if (syncNet.status === 'error') st.textContent = '서버에 잠시 연결하지 못했어요. 이 기기 기록은 그대로 있고, 다음에 다시 시도합니다.';
+      else if (syncNet.status === 'saving') st.textContent = '클라우드에 저장하는 중…';
+      else st.textContent = '연결됨 · ' + (syncNet.lastOk ? syncWhen(syncNet.lastOk) + ' 동기화' : '동기화 대기');
+    }
+    var md = $('#syncMetaText');
+    if (md) {
+      md.textContent = '이 기기 ' + Object.keys(state.oxstats || {}).length + '지문 · ' + fmt(state.pts || 0) + 'P';
+    }
+  }
+
+  /* ---- 연결 · 해제 ---- */
+  function syncLinkWith(rawCode) {
+    var c = syncNorm(rawCode);
+    if (!syncValid(c)) { toast('동기화 코드를 다시 확인해 주세요'); return Promise.resolve(false); }
+    var localCount = Object.keys(state.oxstats || {}).length;
+    var localPts = fmt(state.pts || 0);
+    return syncFetch('GET', null, c).then(function (remote) {
+      var rs = (remote && remote.state) ? remote.state : null;
+      var remoteCount = rs ? Object.keys(rs.oxstats || {}).length : 0;
+      if (!rs) {
+        if (!window.confirm('이 코드에는 아직 기록이 없어요.\n\n이 기기의 기록(' + localCount + '지문 · ' + localPts + 'P)을 이 코드로 올려서 두 기기에서 같이 쓸까요?')) return false;
+      } else if (localCount > 0 || remoteCount > 0) {
+        if (!window.confirm('이 코드에 이미 기록이 있어요.\n\n· 이 기기: ' + localCount + '지문 · ' + localPts + 'P\n· 클라우드: ' + remoteCount + '지문 · ' + fmt(rs.pts || 0) + 'P\n\n두 기록을 합칩니다. 어느 쪽도 지워지지 않아요.')) return false;
+      }
+      syncCfg.code = c;
+      syncCfg.lastAt = remote && typeof remote.updatedAt === 'number' ? remote.updatedAt : 0;
+      syncPersist();
+      syncPendingCode = '';
+      if (rs) {
+        var merged = mergeStates(state, rs);
+        if (sSign(merged) !== sSign(state)) applyState(merged);
+      }
+      return syncSave(0).then(function () {
+        toast('동기화 연결 완료 · 두 기기 기록을 합쳤어요');
+        renderAll();
+        syncStatus('ok');
+        syncPaint();
+        if (history.replaceState) history.replaceState(null, '', location.pathname);
+        return true;
+      });
+    }).catch(function (e) {
+      toast('연결하지 못했어요 · ' + ((e && e.message) || '서버 응답 없음'));
+      return false;
+    });
+  }
+
+  function syncNewCode() {
+    var code = syncRand(12);
+    syncCfg.code = '';
+    return syncFetch('GET', null, code).then(function (remote) {
+      syncCfg.code = code;
+      syncCfg.lastAt = 0;
+      syncPersist();
+      return syncSave(0).then(function () {
+        toast('동기화 코드를 만들었어요');
+        renderAll();
+        syncStatus('ok');
+        syncPaint();
+        return true;
+      });
+    }).catch(function (e) {
+      syncCfg.code = '';
+      syncPersist();
+      toast('코드를 만들지 못했어요 · ' + ((e && e.message) || '서버 응답 없음'));
+      return false;
+    });
+  }
+
+  function syncOff() {
+    if (!window.confirm('이 기기에서 동기화를 끊을까요?\n\n이 기기의 기록은 그대로 남고, 클라우드에 올라간 기록도 지워지지 않아요.')) return false;
+    syncCfg.code = '';
+    syncCfg.lastAt = 0;
+    syncPersist();
+    if (syncNet.timer) { clearTimeout(syncNet.timer); syncNet.timer = 0; }
+    syncStatus('off');
+    syncPaint();
+    openSheet();
+    toast('이 기기에서 동기화를 끊었어요 · 기록은 그대로 있어요');
+    return true;
+  }
+
+  function syncCopy(text, msg) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () { toast(msg); }, function () {
+          toast('복사가 안 됐어요 · 코드를 직접 적어 주세요');
+        });
+        return;
+      }
+    } catch (e) {}
+    toast('복사가 안 됐어요 · 코드를 직접 적어 주세요');
+  }
+
+  function syncLinkUrl() {
+    var base = location.origin + location.pathname;
+    return base + '?sync=' + encodeURIComponent(syncCfg.code);
+  }
+
+  function syncShare() {
+    var url = syncLinkUrl();
+    if (navigator.share) {
+      navigator.share({ title: '경찰 스터디 동기화', text: '이 링크를 열면 동기화 코드가 채워져 있어요.', url: url })
+        .catch(function () {});
+      return;
+    }
+    syncCopy(url, '동기화 링크를 복사했어요 · 다른 기기에서 열어 주세요');
+  }
+
+  /* ---- 설정 시트 카드 ---- */
+  function syncCard() {
+    var card = el('section', 'card sec');
+    card.appendChild(el('h3', null, '기기 간 동기화'));
+    if (!SYNC_EP) {
+      card.appendChild(el('p', 'muted', '동기화 서버가 아직 준비되지 않았어요.'));
+      return card;
+    }
+    var line = el('p', 'muted');
+    line.id = 'syncStateText';
+    card.appendChild(line);
+
+    if (syncReady()) {
+      var cw = el('div', 'synccode');
+      cw.appendChild(el('span', 'k', '동기화 코드'));
+      var codeEl = el('b', null, syncPretty(syncCfg.code));
+      codeEl.id = 'syncCodeText';
+      cw.appendChild(codeEl);
+      card.appendChild(cw);
+
+      var row = el('div', 'row');
+      row.appendChild(btn('btn btn-line btn-sm', '📋 복사', function () {
+        syncCopy(syncCfg.code, '동기화 코드를 복사했어요');
+      }));
+      row.appendChild(btn('btn btn-line btn-sm', '🔗 보내기', syncShare));
+      card.appendChild(row);
+
+      var row2 = el('div', 'row');
+      row2.style.marginTop = '8px';
+      row2.appendChild(btn('btn btn-line btn-sm', '↻ 지금 동기화', function () {
+        toast('동기화하는 중…');
+        syncRun();
+      }));
+      row2.appendChild(btn('btn btn-line btn-sm', '동기화 끊기', syncOff));
+      card.appendChild(row2);
+
+      card.appendChild(el('p', 'syncrow', '이 코드를 아는 기기는 같은 학습 기록을 봅니다. 기록은 이 기기와 클라우드 양쪽에 남아서, 한쪽 기록이 지워져도 다른 쪽에서 되살릴 수 있어요.'));
+    } else {
+      card.appendChild(el('p', 'muted', '핸드폰에서 코드를 만들면, 아이패드에서 같은 코드를 넣어 이어서 풀 수 있어요.'));
+
+      var box = el('div', 'syncbox');
+      var inp = document.createElement('input');
+      inp.type = 'text';
+      inp.id = 'syncCodeInput';
+      inp.placeholder = '동기화 코드';
+      inp.value = syncPendingCode ? syncPretty(syncPendingCode) : '';
+      inp.setAttribute('autocapitalize', 'characters');
+      inp.setAttribute('autocomplete', 'off');
+      inp.setAttribute('spellcheck', 'false');
+      inp.setAttribute('aria-label', '동기화 코드');
+      box.appendChild(inp);
+      card.appendChild(box);
+
+      var row3 = el('div', 'row');
+      row3.style.marginTop = '8px';
+      row3.appendChild(btn('btn btn-primary btn-sm', '이 코드로 연결', function () {
+        var v = $('#syncCodeInput') ? $('#syncCodeInput').value : '';
+        syncLinkWith(v).then(function (ok) { if (ok) openSheet(); });
+      }));
+      row3.appendChild(btn('btn btn-line btn-sm', '새 코드 만들기', function () {
+        if (!window.confirm('이 기기의 기록으로 새 동기화 코드를 만들까요?\n\n이미 쓰던 기기에서 먼저 만드는 걸 권해요.')) return;
+        syncNewCode().then(function (ok) { if (ok) openSheet(); });
+      }));
+      card.appendChild(row3);
+
+      card.appendChild(el('p', 'syncrow', '이미 쓰던 기기(핸드폰)에서 먼저 코드를 만들고, 새 기기(아이패드)에 그 코드를 넣으면 기록이 그대로 따라옵니다.'));
+    }
+    var meta = el('p', 'syncrow');
+    meta.id = 'syncMetaText';
+    card.appendChild(meta);
+    return card;
+  }
+
+  /* ---- 부팅 ---- */
+  function syncInit() {
+    syncLoad();
+    var m = /[?&]sync=([A-Za-z0-9\-]{6,24})/.exec(location.search || '');
+    if (m) syncPendingCode = syncNorm(m[1]);
+    window.addEventListener('online', function () { if (syncReady()) syncRun(); });
+    document.addEventListener('visibilitychange', function () {
+      if (!SYNC_EP) return;
+      if (document.hidden) {
+        if (syncReady() && syncNet.timer) { clearTimeout(syncNet.timer); syncNet.timer = 0; syncRun(); }
+        return;
+      }
+      if (syncReady()) syncRun();
+    });
+    syncPaint();
+  }
+
+  /* 검증용 (주소에 ?debug=1 을 붙였을 때만) */
+  if (/[?&]debug=1/.test(location.search || '')) {
+    window.__sync = {
+      mergeStates: mergeStates, sSign: sSign, sCanon: sCanon,
+      run: syncRun, save: syncSave, kick: syncKick, ready: syncReady,
+      setEp: function (v) { SYNC_EP = v; },
+      get: function () { return state; },
+      set: function (s) { applyState(s); renderAll(); },
+      cfg: syncCfg
+    };
+  }
+
+  function syncStart() {
+    syncHalt = false;
+    if (syncReady()) syncRun();
+    if (syncPendingCode && SYNC_EP) {
+      window.setTimeout(function () {
+        openSheet();
+        toast('동기화 코드가 채워졌어요 · 연결을 눌러 주세요');
+      }, 500);
+    }
   }
 
   /* =========================================================
@@ -3013,9 +3632,11 @@ html[data-theme="dark"] .unitchip .ures{background:rgba(120,160,255,.16)}
     if (before !== state.day.d) renderAll();
   });
 
+  syncInit();
   ensureDay();
   saveState();
   renderAll();
+  syncStart();
 
   ['char-thumbsup-face.png', 'char-cheer-face.png'].forEach(function (f) {
     var im = new Image();
